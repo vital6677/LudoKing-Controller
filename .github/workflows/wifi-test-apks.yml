@@ -50,7 +50,21 @@ jobs:
                   launcher = xml.SubElement(activity, "intent-filter")
                   xml.SubElement(launcher, "action", {"{" + ns + "}name": "android.intent.action.MAIN"})
                   xml.SubElement(launcher, "category", {"{" + ns + "}name": "android.intent.category.LAUNCHER"})
+          def qualify_components(application, package):
+              for component in application.iter():
+                  if component.tag not in {"application", "activity", "activity-alias", "service", "provider", "receiver"}:
+                      continue
+                  for field in ("name", "targetActivity"):
+                      attribute = "{" + ns + "}" + field
+                      value = component.get(attribute, "")
+                      if value.startswith("."):
+                          component.set(attribute, package + value)
+          qualify_components(app, "app.ludo.diwas")
           tree.write(manifest, encoding="utf-8", xml_declaration=True)
+          controller_manifest = "controller-app/src/main/AndroidManifest.xml"
+          controller_tree = xml.parse(controller_manifest)
+          qualify_components(controller_tree.getroot().find("application"), "app.ludo.diwas.controller")
+          controller_tree.write(controller_manifest, encoding="utf-8", xml_declaration=True)
           PY
           sed -i '/^    buildTypes {/a\        debug { applicationIdSuffix ".wifitest.lobby" }' app/build.gradle
           sed -i '/^    buildTypes {/a\        debug { applicationIdSuffix ".wifitest" }' controller-app/build.gradle
@@ -84,6 +98,7 @@ jobs:
         run: |
           apk="$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)"
           "$ANDROID_HOME/build-tools/30.0.2/aapt" dump badging "$apk" > "$RUNNER_TEMP/game-apk.txt"
+          grep -E "^(package:|application-label:|launchable-activity:)" "$RUNNER_TEMP/game-apk.txt"
           grep -F "launchable-activity: name='app.ludo.diwas.lan.LanActivity'" "$RUNNER_TEMP/game-apk.txt"
       - name: Upload game APK
         uses: actions/upload-artifact@v7
