@@ -1,0 +1,1381 @@
+--- a/app/src/main/java/app/ludo/diwas/HomeActivity.java
++++ b/app/src/main/java/app/ludo/diwas/HomeActivity.java
+@@ -351,9 +351,11 @@
+         };
+ 
+         playonline.setOnTouchListener(clickBounceEffect);
+-        playonline.setOnClickListener(noInternetOnClick);
++        playonline.setContentDescription("Wi-Fi Multiplayer");
++        playonline.setOnClickListener(view -> startActivity(new Intent(this, app.ludo.diwas.lan.LanActivity.class)));
+         playwithfriends.setOnTouchListener(clickBounceEffect);
+-        playwithfriends.setOnClickListener(noInternetOnClick);
++        playwithfriends.setContentDescription("Host or join a Wi-Fi room");
++        playwithfriends.setOnClickListener(view -> startActivity(new Intent(this, app.ludo.diwas.lan.LanActivity.class)));
+         computer.setOnTouchListener(clickBounceEffect);
+         computer.setOnClickListener(new View.OnClickListener() {
+             @Override
+\ No newline at end of file
+--- a/app/src/main/java/app/ludo/diwas/MainActivity.java
++++ b/app/src/main/java/app/ludo/diwas/MainActivity.java
+@@ -133,7 +133,6 @@
+ 
+     float blockSize;
+ 
+-    Piece autoMove;
+ 
+     HashSet<Integer> safeSpots;
+ 
+\ No newline at end of file
+@@ -1178,7 +1177,7 @@
+             diceImgView.setOnClickListener(new View.OnClickListener() {
+                 @Override
+                 public void onClick(View view) {
+-                    if(!isRolling && (isDiceClickable || isDiceMovableExtraChance)) {
++                    if (canRoll()) {
+                         hintArrow.setVisibility(GONE);
+                         roll();
+                     }
+\ No newline at end of file
+@@ -1274,9 +1273,19 @@
+                         break;
+                 }
+             }
++        }
++
++        boolean canRoll() {
++            return !isRolling && (isDiceClickable || isDiceMovableExtraChance);
+         }
+ 
+         void roll() {
++            roll(false);
++        }
++
++        void roll(boolean fromController) {
++            Integer fixedDiceValue = controlledValue;
++            currentPlayerDice = -1;
+             isRolling = true;
+             isDiceClickable = false;
+             isDiceMovableExtraChance = false;
+\ No newline at end of file
+@@ -1296,8 +1305,8 @@
+                 // NOT consumed — every roll shows this number until the controller
+                 // changes or clears it. No clickability/mode checks here, so a fixed
+                 // value can never be silently dropped.
+-                if (controlledValue != null && controlledValue >= 1 && controlledValue <= 6) {
+-                    ch = controlledValue;
++                if (fixedDiceValue != null && fixedDiceValue >= 1 && fixedDiceValue <= 6) {
++                    ch = fixedDiceValue;
+                 } else {
+                     // Priority 2: manual editText override (dev debug field, normally gone)
+                     ch = (int) Math.ceil(Math.random()*6);
+\ No newline at end of file
+@@ -1351,6 +1360,7 @@
+ 
+                  int chances = 0;
+                  int autoMoveBlock = -1;
++                 Piece autoMove = null;
+ 
+                  List<Piece> movablePieces = new ArrayList<>();
+ 
+\ No newline at end of file
+@@ -1401,7 +1411,9 @@
+                     }
+                 }
+ 
+-                if(autoMove!=null) {
++                boolean waitForPieceTap = !currentPlayer.isBot
++                        && (fromController || fixedDiceValue != null);
++                if (!waitForPieceTap && autoMove != null) {
+ 
+                     if(autoMove.isAlive && autoMove.isClickable) {
+                         autoMove.diceValue = currentPlayerDice;
+\ No newline at end of file
+@@ -1409,7 +1421,6 @@
+                         for(Piece p : pieces) { p.inactiveState(); }
+                         checkAdjustments(autoMove.currBlock);
+                         autoMove.move(ch);
+-                        autoMove=null;
+                         //Toast.makeText(MainActivity.this, x+"", Toast.LENGTH_SHORT).show();
+                     }
+                     else if(!autoMove.isAlive && currentPlayerDice==6) {
+\ No newline at end of file
+@@ -1557,6 +1568,7 @@
+                     //Toast.makeText(MainActivity.this, bestMovablePiece.colour+","+bestMovablePiece.startPosition, Toast.LENGTH_SHORT).show();
+                     bestMovablePiece.onClickForBot();
+                 } else if (chances == 0) {
++                        currentPlayerDice = -1;
+                         diceHandler.postDelayed(() -> {
+                             switchPlayers();
+                             isDiceClickable = true;
+\ No newline at end of file
+@@ -3323,20 +3335,10 @@
+             }
+ 
+             case Commands.ROLL_DICE: {
++                if (!d.canRoll()) break;
+                 int value = command.optInt(Commands.FIELD_VALUE, -1);
+-                if (value >= 1 && value <= 6) {
+-                    // FIXED DICE: the value is STICKY — it stays until the
+-                    // controller clears or changes it. Every roll shows it.
+-                    d.controlledValue = value;
+-                    if (!d.isRolling) {
+-                        d.roll();
+-                    }
+-                } else {
+-                    d.controlledValue = null;
+-                    if (!d.isRolling) {
+-                        d.roll();
+-                    }
+-                }
++                d.controlledValue = (value >= 1 && value <= 6) ? value : null;
++                d.roll(true);
+                 break;
+             }
+ 
+\ No newline at end of file
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -36,6 +36,11 @@
+             android:exported="false"
+             android:screenOrientation="portrait" />
+ 
++        <activity
++            android:name=".lan.LanActivity"
++            android:exported="false"
++            android:screenOrientation="portrait" />
++
+     </application>
+ 
+ </manifest>
+\ No newline at end of file
+--- a/controller-app/src/main/java/app/ludo/diwas/controller/ControllerActivity.java
++++ b/controller-app/src/main/java/app/ludo/diwas/controller/ControllerActivity.java
+@@ -172,9 +172,7 @@
+ 
+         btnOverlay.setOnClickListener(v -> toggleOverlay());
+ 
+-        // ── FIXED DICE selector: tap a number to LOCK it — every roll shows that
+-        // number until you change or clear it. Tapping a number also rolls right
+-        // away, just like tapping the dice in a normal ludo game.
++        // Select a fixed value here. The Roll button starts the roll.
+         Button[] diceBtns = new Button[]{btnDice1, btnDice2, btnDice3, btnDice4, btnDice5, btnDice6};
+         for (int i = 0; i < diceBtns.length; i++) {
+             final int diceVal = i + 1;
+@@ -191,7 +189,6 @@
+                 pendingLocalLock = true;
+                 updateDiceButtonsUi();
+                 setFixedDiceOnGame(diceVal);
+-                rollNow(); // tap = roll, no extra button press needed
+             });
+         }
+ 
+@@ -378,6 +375,21 @@
+ 
+     private void startOverlayService() {
+         Intent intent = new Intent(this, OverlayService.class);
++        String host = etGameIp.getText().toString().trim();
++        String pin = etPin.getText().toString().trim();
++        String port = etPort.getText().toString().trim();
++        if (!host.isEmpty() && pin.matches("[0-9]{4}") && port.matches("[0-9]{1,5}")) {
++            int manualPort = Integer.parseInt(port);
++            if (manualPort > 0 && manualPort <= 65535) {
++                discovery.stop();
++                autoMode = false;
++                client.setAutoReconnect(false);
++                client.disconnect();
++                intent.putExtra(OverlayService.EXTRA_HOST, host);
++                intent.putExtra(OverlayService.EXTRA_PORT, manualPort);
++                intent.putExtra(OverlayService.EXTRA_PIN, pin);
++            }
++        }
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+             startForegroundService(intent);
+         } else {
+--- a/controller-app/src/main/java/app/ludo/diwas/controller/OverlayService.java
++++ b/controller-app/src/main/java/app/ludo/diwas/controller/OverlayService.java
+@@ -57,6 +57,11 @@
+ 
+     /** Lets the activity show the right button state. */
+     public static volatile boolean isRunning = false;
++    static final String EXTRA_HOST = "controller_host";
++    static final String EXTRA_PORT = "controller_port";
++    static final String EXTRA_PIN = "controller_pin";
++    private boolean connectionStarted;
++    private boolean manualConnection;
+ 
+     private WindowManager windowManager;
+     private View overlayView;
+@@ -101,13 +106,24 @@
+         startForeground(NOTIFICATION_ID, buildNotification());
+         setupClient();
+         addOverlayView();
+-        autoConnect();
+         mainHandler.post(keepAliveRunnable);
+     }
+ 
+     @Override
+     public int onStartCommand(Intent intent, int flags, int startId) {
+-        return START_STICKY;
++        if (!connectionStarted) {
++            connectionStarted = true;
++            String host = intent == null ? null : intent.getStringExtra(EXTRA_HOST);
++            manualConnection = host != null;
++            if (manualConnection) {
++                setStatus("CONNECTING", "#F59E0B");
++                client.setAutoReconnect(true);
++                client.connect(host, intent.getIntExtra(EXTRA_PORT, 8080), intent.getStringExtra(EXTRA_PIN));
++            } else {
++                autoConnect();
++            }
++        }
++        return manualConnection ? START_REDELIVER_INTENT : START_STICKY;
+     }
+ 
+     @Override
+@@ -394,8 +410,7 @@
+             public void onDisconnected(String reason) {
+                 setStatus("OFFLINE", "#EF4444");
+                 tvInfo.setText("Reconnecting... open the game first");
+-                // Same phone → hunt the Wi-Fi as well (game may run elsewhere).
+-                startWifiDiscovery();
++                if (!manualConnection) startWifiDiscovery();
+             }
+ 
+             @Override
+@@ -418,7 +433,7 @@
+             public void onPairFailed(String message) {
+                 setStatus("NO GAME", "#EF4444");
+                 // Connector mode may be off, or the game is on another phone.
+-                if (!discovery.isRunning()) {
++                if (!manualConnection && !discovery.isRunning()) {
+                     startWifiDiscovery();
+                 }
+             }
+--- a/.github/workflows/android.yml
++++ b/.github/workflows/android.yml
+@@ -1,6 +1,7 @@
+ name: Android CI
+ 
+ on:
++  workflow_dispatch:
+   push:
+     branches: [main]
+   pull_request:
+@@ -30,3 +31,17 @@
+         run: chmod +x gradlew
+       - name: Build both modules
+         run: ./gradlew assembleDebug --no-daemon
++
++      - name: Upload game APK
++        uses: actions/upload-artifact@v7
++        with:
++          name: Ludo-game-debug
++          path: app/build/outputs/apk/debug/*.apk
++          if-no-files-found: error
++
++      - name: Upload controller APK
++        uses: actions/upload-artifact@v7
++        with:
++          name: Ludo-controller-debug
++          path: controller-app/build/outputs/apk/debug/*.apk
++          if-no-files-found: error
+--- /dev/null
++++ b/app/src/main/java/app/ludo/diwas/lan/LanActivity.java
+@@ -0,0 +1,377 @@
++package app.ludo.diwas.lan;
++
++import static app.ludo.diwas.lan.RoomWire.message;
++
++import android.app.Activity;
++import android.graphics.Color;
++import android.os.Bundle;
++import android.text.InputFilter;
++import android.text.InputType;
++import android.view.Gravity;
++import android.view.View;
++import android.view.WindowManager;
++import android.view.inputmethod.InputMethodManager;
++import android.content.Context;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Switch;
++import android.widget.TextView;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.IOException;
++import java.net.Inet4Address;
++import java.net.InetAddress;
++import java.net.InetSocketAddress;
++import java.net.NetworkInterface;
++import java.net.Socket;
++import java.util.Collections;
++
++public final class LanActivity extends Activity {
++    private LinearLayout entry;
++    private LinearLayout room;
++    private LinearLayout hostControls;
++    private EditText nameInput;
++    private EditText addressInput;
++    private EditText pinInput;
++    private TextView connectionStatus;
++    private TextView credentials;
++    private Switch controller;
++    private TextView players;
++    private TextView turn;
++    private Button start;
++    private Button reconnect;
++    private Button roll;
++    private final Button[] tokens = new Button[RoomGame.TOKENS];
++    private RoomBoard board;
++    private JSONObject state;
++    private RoomHost host;
++    private RoomWire remote;
++    private volatile boolean closing;
++    private String serverAddress;
++    private String roomPin;
++    private String playerName;
++    private String resume = "";
++
++    @Override
++    protected void onCreate(Bundle savedState) {
++        super.onCreate(savedState);
++        if (getActionBar() != null) getActionBar().hide();
++        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++        ScrollView scroll = new ScrollView(this);
++        scroll.setFillViewport(true);
++        LinearLayout page = column();
++        page.setPadding(dp(16), dp(16), dp(16), dp(16));
++        page.setBackgroundColor(0xff111827);
++        scroll.addView(page);
++        setContentView(scroll);
++        page.addView(label("Wi-Fi Multiplayer", 26));
++        connectionStatus = label("Connect the phones to the same Wi-Fi.", 15);
++        page.addView(connectionStatus);
++
++        entry = column();
++        page.addView(entry);
++        nameInput = field("Your name", 24, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
++        entry.addView(nameInput);
++        entry.addView(button("Host room", this::hostRoom));
++        addressInput = field("Host IP address", 64, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        entry.addView(addressInput);
++        pinInput = field("Room PIN", 6, InputType.TYPE_CLASS_NUMBER);
++        entry.addView(pinInput);
++        entry.addView(button("Join room", this::joinRoom));
++
++        room = column();
++        room.setVisibility(View.GONE);
++        page.addView(room);
++        hostControls = column();
++        hostControls.setVisibility(View.GONE);
++        room.addView(hostControls);
++        credentials = label("", 15);
++        hostControls.addView(credentials);
++        controller = new Switch(this);
++        controller.setText("Allow controller to set or roll the current player's dice");
++        controller.setTextColor(Color.WHITE);
++        controller.setOnCheckedChangeListener((view, checked) -> {
++            if (host != null) host.allowController(checked);
++        });
++        hostControls.addView(controller);
++        start = button("Start match", () -> {
++            if (host != null) host.start();
++        });
++        hostControls.addView(start);
++        players = label("", 15);
++        room.addView(players);
++        turn = label("", 19);
++        room.addView(turn);
++        board = new RoomBoard(this, this::move);
++        board.setVisibility(View.GONE);
++        room.addView(board, new LinearLayout.LayoutParams(-1, -2));
++        roll = button("Roll dice", () -> send(RoomHost.ROLL, -1));
++        room.addView(roll);
++        LinearLayout tokenButtons = new LinearLayout(this);
++        tokenButtons.setGravity(Gravity.CENTER);
++        room.addView(tokenButtons);
++        for (int i = 0; i < tokens.length; i++) {
++            final int index = i;
++            tokens[i] = button("Token " + (i + 1), () -> move(index));
++            tokenButtons.addView(tokens[i], new LinearLayout.LayoutParams(0, -2, 1));
++        }
++        reconnect = button("Reconnect", this::connect);
++        reconnect.setVisibility(View.GONE);
++        room.addView(reconnect);
++    }
++
++    private void hostRoom() {
++        String name = RoomHost.displayName(nameInput.getText().toString(), "Host");
++        pending("Opening room…");
++        new Thread(() -> {
++            try {
++                RoomHost created = new RoomHost(name, RoomHost.PORT, new RoomHost.Listener() {
++                    @Override public void state(JSONObject next) {
++                        runOnUiThread(() -> { if (!closing) render(next); });
++                    }
++
++                    @Override public void stopped() {
++                        runOnUiThread(() -> {
++                            if (!closing) connectionStatus.setText("The room stopped. Reopen Wi-Fi Multiplayer.");
++                        });
++                    }
++                });
++                String address = localAddress();
++                runOnUiThread(() -> {
++                    if (closing) {
++                        created.close();
++                        return;
++                    }
++                    host = created;
++                    serverAddress = address;
++                    hostControls.setVisibility(View.VISIBLE);
++                    new Thread(created::listen, "ludo-room-host").start();
++                });
++            } catch (IOException e) {
++                runOnUiThread(() -> {
++                    if (!closing) restoreEntry("Could not open port " + RoomHost.PORT + ". Reopen the game and retry.");
++                });
++            }
++        }, "ludo-room-open").start();
++    }
++
++    private void joinRoom() {
++        serverAddress = addressInput.getText().toString().trim();
++        roomPin = pinInput.getText().toString().trim();
++        if (!serverAddress.matches("[0-9.]+") || roomPin.length() != 6) {
++            connectionStatus.setText("Enter the host's IPv4 address and six-digit room PIN.");
++            return;
++        }
++        playerName = RoomHost.displayName(nameInput.getText().toString(), "Guest");
++        resume = "";
++        connect();
++    }
++
++    private void connect() {
++        pending("Connecting to " + serverAddress + "…");
++        reconnect.setVisibility(View.GONE);
++        render(state);
++        final String address = serverAddress;
++        final String pin = roomPin;
++        final String name = playerName;
++        final String resumeKey = resume;
++        new Thread(() -> {
++            Socket socket = new Socket();
++            try {
++                socket.connect(new InetSocketAddress(address, RoomHost.PORT), 4000);
++                socket.setSoTimeout(5000);
++                try (RoomWire wire = new RoomWire(socket)) {
++                    wire.send(message("command", RoomHost.JOIN, "pin", pin, "name", name,
++                            "resume", resumeKey));
++                    runOnUiThread(() -> {
++                        if (closing) wire.close();
++                        else remote = wire;
++                    });
++                    wire.read(response -> {
++                        String event = response.optString("event");
++                        if (RoomHost.JOINED.equals(event)) {
++                            wire.paired();
++                            runOnUiThread(() -> resume = response.optString("resume"));
++                        } else if (RoomHost.STATE.equals(event)) {
++                            runOnUiThread(() -> { if (!closing) render(response); });
++                        } else if (RoomHost.REJECTED.equals(event)) {
++                            throw new IOException(response.optString("message", "Could not join the room."));
++                        }
++                    });
++                }
++            } catch (IOException e) {
++                String error = e.getMessage();
++                runOnUiThread(() -> {
++                    if (closing) return;
++                    remote = null;
++                    if (state == null) {
++                        restoreEntry(error == null ? "Could not connect to the host." : error);
++                    } else {
++                        reconnect.setVisibility(View.VISIBLE);
++                        render(state);
++                        connectionStatus.setText("Disconnected. Tap Reconnect to return to your seat.");
++                    }
++                });
++            } finally {
++                try {
++                    socket.close();
++                } catch (IOException ignored) {
++                }
++            }
++        }, "ludo-room-client").start();
++    }
++
++    private void pending(String status) {
++        connectionStatus.setText(status);
++        View focused = getCurrentFocus();
++        if (focused != null) {
++            InputMethodManager keyboard = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
++            if (keyboard != null) keyboard.hideSoftInputFromWindow(focused.getWindowToken(), 0);
++        }
++        entry.setVisibility(View.GONE);
++    }
++
++    private void restoreEntry(String status) {
++        connectionStatus.setText(status);
++        entry.setVisibility(View.VISIBLE);
++        room.setVisibility(View.GONE);
++    }
++
++    private void render(JSONObject next) {
++        if (next == null) return;
++        state = next;
++        room.setVisibility(View.VISIBLE);
++        boolean connected = host != null || remote != null;
++        if (connected) connectionStatus.setText("Connected on local Wi-Fi");
++        JSONArray roster = next.optJSONArray("players");
++        JSONArray legal = next.optJSONArray("legal");
++        int seat = next.optInt("seat", 0);
++        int active = next.optInt("turn", -1);
++        int winner = next.optInt("winner", -1);
++        boolean started = next.optBoolean("started");
++        boolean paused = next.optBoolean("paused");
++        boolean myTurn = connected && started && !paused && active == seat && winner < 0;
++        boolean choosing = next.optBoolean("choosing");
++        int count = roster.length();
++        StringBuilder names = new StringBuilder(count + "/6 players");
++        for (int i = 0; i < count; i++) {
++            JSONObject player = roster.optJSONObject(i);
++            names.append("\n").append(player.optString("name")).append(" · ").append(RoomHost.COLORS[i]);
++            if (i == seat) names.append(" (you)");
++            if (!player.optBoolean("online")) names.append(" · reconnecting");
++        }
++        players.setText(names);
++        if (host != null) {
++            String details = "Host IP " + serverAddress + "  ·  Room PIN " + host.pin();
++            if (controller.isChecked()) {
++                details += "\nController port " + RoomHost.PORT + "  ·  PIN " + host.controllerPin();
++                if (next.optBoolean("controller")) details += "  ·  Connected";
++            }
++            credentials.setText(details);
++            start.setEnabled(count >= RoomGame.MIN_PLAYERS);
++            start.setVisibility(started ? View.GONE : View.VISIBLE);
++        }
++        if (!started) {
++            turn.setText("Waiting for the host to start. At least four players are needed.");
++        } else if (winner >= 0) {
++            turn.setText(roster.optJSONObject(winner).optString("name") + " wins!");
++        } else if (paused) {
++            turn.setText("Waiting for a player to reconnect.");
++        } else {
++            StringBuilder status = new StringBuilder(myTurn ? "Your turn"
++                    : roster.optJSONObject(active).optString("name") + "'s turn");
++            if (next.optInt("dice") > 0) {
++                int rolledBy = next.optInt("rolledBy");
++                status.append("\n").append(roster.optJSONObject(rolledBy).optString("name"))
++                        .append(" rolled ").append(next.optInt("dice"));
++            }
++            if (next.optInt("fixed") > 0) status.append("\nController selected ").append(next.optInt("fixed"));
++            if (myTurn && choosing) status.append("\nTap a highlighted token.");
++            turn.setText(status);
++        }
++        board.setVisibility(started ? View.VISIBLE : View.GONE);
++        board.update(next);
++        roll.setVisibility(started ? View.VISIBLE : View.GONE);
++        roll.setEnabled(myTurn && !choosing);
++        for (int i = 0; i < tokens.length; i++) {
++            boolean canMove = false;
++            for (int j = 0; j < legal.length(); j++) canMove |= legal.optInt(j) == i;
++            tokens[i].setVisibility(started ? View.VISIBLE : View.GONE);
++            tokens[i].setEnabled(myTurn && canMove);
++        }
++    }
++
++    private void move(int token) {
++        if (tokens[token].isEnabled()) send(RoomHost.MOVE, token);
++    }
++
++    private void send(String command, int token) {
++        if (state == null) return;
++        JSONObject request = message("command", command, "action", state.optInt("action", -1), "piece", token);
++        if (host != null) host.play(0, request);
++        else if (remote != null) remote.send(request);
++    }
++
++    private static String localAddress() {
++        String fallback = null;
++        try {
++            for (NetworkInterface network : Collections.list(NetworkInterface.getNetworkInterfaces())) {
++                if (!network.isUp() || network.isLoopback()) continue;
++                for (InetAddress address : Collections.list(network.getInetAddresses())) {
++                    if (!(address instanceof Inet4Address) || !address.isSiteLocalAddress()) continue;
++                    if (network.getName().startsWith("wlan")) return address.getHostAddress();
++                    if (fallback == null) fallback = address.getHostAddress();
++                }
++            }
++        } catch (IOException ignored) {
++        }
++        return fallback == null ? "Wi-Fi IPv4 unavailable" : fallback;
++    }
++
++    private LinearLayout column() {
++        LinearLayout layout = new LinearLayout(this);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        return layout;
++    }
++
++    private TextView label(String text, int size) {
++        TextView view = new TextView(this);
++        view.setText(text);
++        view.setTextColor(Color.WHITE);
++        view.setTextSize(size);
++        view.setPadding(0, dp(8), 0, dp(8));
++        return view;
++    }
++
++    private EditText field(String hint, int maxLength, int type) {
++        EditText view = new EditText(this);
++        view.setHint(hint);
++        view.setSingleLine(true);
++        view.setInputType(type);
++        view.setFilters(new InputFilter[]{new InputFilter.LengthFilter(maxLength)});
++        view.setTextColor(Color.WHITE);
++        view.setHintTextColor(0xffb9c5d4);
++        return view;
++    }
++
++    private Button button(String title, Runnable action) {
++        Button button = new Button(this);
++        button.setText(title);
++        button.setOnClickListener(v -> action.run());
++        return button;
++    }
++
++    private int dp(int value) { return Math.round(getResources().getDisplayMetrics().density * value); }
++
++    @Override
++    protected void onDestroy() {
++        closing = true;
++        if (host != null) host.close();
++        if (remote != null) remote.close();
++        super.onDestroy();
++    }
++}
+--- /dev/null
++++ b/app/src/main/java/app/ludo/diwas/lan/RoomBoard.java
+@@ -0,0 +1,174 @@
++package app.ludo.diwas.lan;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Paint;
++import android.view.MotionEvent;
++import android.view.View;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++final class RoomBoard extends View {
++    static final int[] COLORS = {0xfff15d65, 0xff61c684, 0xff639cfd, 0xffffc45c, 0xffbf8ef2, 0xff48cdd1};
++    interface MoveListener { void move(int token); }
++
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final MoveListener listener;
++    private JSONObject state;
++    private float radius;
++    private float center;
++    private int players;
++    private int localSeat;
++    private float unit;
++    private final float[] tapX = new float[RoomGame.TOKENS];
++    private final float[] tapY = new float[RoomGame.TOKENS];
++    private final boolean[] legal = new boolean[RoomGame.TOKENS];
++
++    RoomBoard(Context context, MoveListener listener) {
++        super(context);
++        this.listener = listener;
++        setContentDescription("Ludo board. Use the numbered token buttons to select a move.");
++    }
++
++    void update(JSONObject state) {
++        this.state = state;
++        invalidate();
++    }
++
++    @Override
++    protected void onMeasure(int widthSpec, int heightSpec) {
++        int width = MeasureSpec.getSize(widthSpec);
++        setMeasuredDimension(width, width);
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        super.onDraw(canvas);
++        paint.setColor(0xff1f2937);
++        canvas.drawRoundRect(0, 0, getWidth(), getHeight(), 24, 24, paint);
++        if (state == null || !state.optBoolean("started")) return;
++        JSONArray seats = state.optJSONArray("players");
++        if (seats == null || seats.length() < RoomGame.MIN_PLAYERS) return;
++        players = seats.length();
++        localSeat = state.optInt("seat", 0);
++        center = getWidth() / 2f;
++        radius = getWidth() * 0.344f;
++        unit = getWidth() / 360f;
++        int track = players * RoomGame.SECTOR;
++        for (int square = 0; square < track; square++) {
++            double angle = turnAngle(square);
++            int offset = square % RoomGame.SECTOR;
++            int color = offset == 0 ? COLORS[square / RoomGame.SECTOR]
++                    : offset == RoomGame.SECTOR / 2 ? 0xffc3cddd : 0xff586477;
++            canvas.drawCircle(x(angle, radius), y(angle, radius), unit * 5.6f, colored(color));
++        }
++        JSONArray movable = state.optJSONArray("legal");
++        for (int token = 0; token < RoomGame.TOKENS; token++) legal[token] = false;
++        if (movable != null) {
++            for (int i = 0; i < movable.length(); i++) {
++                int token = movable.optInt(i, -1);
++                if (token >= 0 && token < legal.length) legal[token] = true;
++            }
++        }
++        for (int seat = 0; seat < players; seat++) {
++            for (int step = 0; step < RoomGame.HOME_LENGTH; step++) {
++                double angle = turnAngle(seat * RoomGame.SECTOR - 1);
++                float distance = homeDistance(step);
++                canvas.drawCircle(x(angle, distance), y(angle, distance),
++                        unit * 5.8f, colored(COLORS[seat]));
++            }
++        }
++        // Group tokens by their actual board square so different seats can share safe squares.
++        int[][] occupied = new int[track][RoomGame.MAX_PLAYERS * RoomGame.TOKENS];
++        int[] count = new int[track];
++        for (int seat = 0; seat < players; seat++) {
++            JSONObject player = seats.optJSONObject(seat);
++            JSONArray positions = player.optJSONArray("tokens");
++            for (int token = 0; token < RoomGame.TOKENS; token++) {
++                int progress = positions.optInt(token, -1);
++                if (progress >= 0 && progress < track) {
++                    int square = (seat * RoomGame.SECTOR + progress) % track;
++                    occupied[square][count[square]++] = seat * RoomGame.TOKENS + token;
++                } else {
++                    double angle = turnAngle(seat * RoomGame.SECTOR);
++                    float distance = radius + unit * 26;
++                    if (progress >= track) {
++                        angle = turnAngle(seat * RoomGame.SECTOR - 1);
++                        distance = homeDistance(progress - track);
++                    }
++                    double spread = angle + Math.PI / 2;
++                    float offset = (token - 1.5f) * unit * 11;
++                    drawToken(canvas, seat, token, x(angle, distance) + (float) Math.cos(spread) * offset,
++                            y(angle, distance) + (float) Math.sin(spread) * offset, unit * 6);
++                }
++            }
++        }
++        for (int square = 0; square < track; square++) {
++            int total = count[square];
++            for (int i = 0; i < total; i++) {
++                int id = occupied[square][i];
++                double angle = turnAngle(square);
++                float distance = radius + (i % 4 - (Math.min(total, 4) - 1) / 2f) * unit * 8;
++                float offset = (i / 4) * unit * 7;
++                drawToken(canvas, id / RoomGame.TOKENS, id % RoomGame.TOKENS,
++                        x(angle, distance) - (float) Math.sin(angle) * offset,
++                        y(angle, distance) + (float) Math.cos(angle) * offset,
++                        unit * (total > 1 ? 5 : 7));
++            }
++        }
++    }
++
++    private double turnAngle(int square) {
++        return Math.PI / 2 + 2 * Math.PI * (square - localSeat * RoomGame.SECTOR)
++                / (players * RoomGame.SECTOR);
++    }
++
++    private float homeDistance(int step) {
++        return radius * (0.8f - step * 0.19f);
++    }
++
++    private float x(double angle, float distance) { return center + (float) Math.cos(angle) * distance; }
++    private float y(double angle, float distance) { return center + (float) Math.sin(angle) * distance; }
++    private Paint colored(int color) { paint.setColor(color); return paint; }
++
++    private void drawToken(Canvas canvas, int seat, int token, float x, float y, float size) {
++        boolean canMove = seat == localSeat && legal[token];
++        canvas.drawCircle(x, y, size + unit * (canMove ? 2.8f : 1.3f),
++                colored(canMove ? Color.WHITE : 0xff111827));
++        canvas.drawCircle(x, y, size, colored(COLORS[seat]));
++        paint.setTextAlign(Paint.Align.CENTER);
++        paint.setTextSize(size * 1.35f);
++        canvas.drawText(String.valueOf(token + 1), x, y + size * 0.45f, colored(0xff111827));
++        if (seat == localSeat) {
++            tapX[token] = x;
++            tapY[token] = y;
++        }
++    }
++
++    @Override
++    public boolean onTouchEvent(MotionEvent event) {
++        if (event.getAction() == MotionEvent.ACTION_DOWN) return true;
++        if (event.getAction() == MotionEvent.ACTION_UP) {
++            performClick();
++            int selected = -1;
++            double best = unit * 15;
++            for (int token = 0; token < RoomGame.TOKENS; token++) {
++                if (!legal[token]) continue;
++                double distance = Math.hypot(event.getX() - tapX[token], event.getY() - tapY[token]);
++                if (distance < best) {
++                    best = distance;
++                    selected = token;
++                }
++            }
++            if (selected >= 0) listener.move(selected);
++        }
++        return true;
++    }
++
++    @Override
++    public boolean performClick() {
++        return super.performClick();
++    }
++}
+--- /dev/null
++++ b/app/src/main/java/app/ludo/diwas/lan/RoomGame.java
+@@ -0,0 +1,93 @@
++package app.ludo.diwas.lan;
++
++import java.util.Arrays;
++
++/** Host-side rules. A token's progress is relative to its own starting square. */
++final class RoomGame {
++    static final int MIN_PLAYERS = 4;
++    static final int MAX_PLAYERS = 6;
++    static final int TOKENS = 4;
++    static final int SECTOR = 8;
++    static final int HOME_LENGTH = 4;
++    private final int[][] positions;
++    private int turn;
++    private int dice;
++    private int winner = -1;
++    private int action;
++    private boolean choosing;
++
++    RoomGame(int players) {
++        if (players < MIN_PLAYERS || players > MAX_PLAYERS) {
++            throw new IllegalArgumentException("A room needs 4 to 6 players");
++        }
++        positions = new int[players][TOKENS];
++        for (int[] tokens : positions) Arrays.fill(tokens, -1);
++    }
++
++    int turn() { return turn; }
++    int dice() { return dice; }
++    int action() { return action; }
++    int winner() { return winner; }
++    boolean choosing() { return choosing; }
++    int position(int seat, int token) { return positions[seat][token]; }
++    int trackLength() { return positions.length * SECTOR; }
++
++    boolean roll(int seat, int value) {
++        if (seat != turn || choosing || winner >= 0 || value < 1 || value > 6) return false;
++        dice = value;
++        choosing = true;
++        action++;
++        for (int token = 0; token < TOKENS; token++) {
++            if (canMove(token)) return true;
++        }
++        advance();
++        return true;
++    }
++
++    boolean canMove(int token) {
++        if (!choosing || token < 0 || token >= TOKENS) return false;
++        int position = positions[turn][token];
++        int finish = trackLength() + HOME_LENGTH - 1;
++        return position < 0 ? dice == 6 : position < finish && position + dice <= finish;
++    }
++
++    boolean move(int seat, int token) {
++        if (seat != turn || !canMove(token)) return false;
++        int position = positions[turn][token];
++        int destination = position < 0 ? 0 : position + dice;
++        positions[turn][token] = destination;
++        boolean captured = capture(destination);
++        int finish = trackLength() + HOME_LENGTH - 1;
++        boolean finished = true;
++        for (int progress : positions[turn]) finished &= progress == finish;
++        action++;
++        choosing = false;
++        if (finished) winner = turn;
++        else if (dice != 6 && !captured) advance();
++        return true;
++    }
++
++    private boolean capture(int destination) {
++        if (destination >= trackLength()) return false;
++        int square = (turn * SECTOR + destination) % trackLength();
++        if (square % SECTOR == 0 || square % SECTOR == SECTOR / 2) return false;
++        boolean captured = false;
++        for (int seat = 0; seat < positions.length; seat++) {
++            if (seat == turn) continue;
++            for (int token = 0; token < TOKENS; token++) {
++                int progress = positions[seat][token];
++                if (progress >= 0 && progress < trackLength()
++                        && (seat * SECTOR + progress) % trackLength() == square) {
++                    positions[seat][token] = -1;
++                    captured = true;
++                }
++            }
++        }
++        return captured;
++    }
++
++    private void advance() {
++        choosing = false;
++        turn = (turn + 1) % positions.length;
++    }
++}
+--- /dev/null
++++ b/app/src/main/java/app/ludo/diwas/lan/RoomHost.java
+@@ -0,0 +1,345 @@
++package app.ludo.diwas.lan;
++
++import static app.ludo.diwas.lan.RoomWire.message;
++
++import app.ludo.diwas.network.PairingManager;
++import app.ludo.diwas.protocol.Commands;
++import app.ludo.diwas.protocol.Events;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.IOException;
++import java.net.InetAddress;
++import java.net.InetSocketAddress;
++import java.net.ServerSocket;
++import java.net.Socket;
++import java.security.SecureRandom;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Set;
++import java.util.UUID;
++
++final class RoomHost implements AutoCloseable {
++    static final int PORT = 8765;
++    static final String JOIN = "ROOM_JOIN";
++    static final String JOINED = "ROOM_JOINED";
++    static final String STATE = "ROOM_STATE";
++    static final String REJECTED = "ROOM_REJECTED";
++    static final String ROLL = "ROOM_ROLL";
++    static final String MOVE = "ROOM_MOVE";
++    static final String[] COLORS = {"RED", "GREEN", "BLUE", "GOLD", "PURPLE", "TEAL"};
++
++    interface Listener {
++        void state(JSONObject state);
++        void stopped();
++    }
++
++    private final ServerSocket server;
++    private final Listener listener;
++    private final SecureRandom random = new SecureRandom();
++    private final PairingManager pairing = new PairingManager();
++    private final String pin = String.valueOf(100000 + random.nextInt(900000));
++    private final Set<RoomWire> peers = new HashSet<>();
++    private final List<Seat> seats = new ArrayList<>();
++    private RoomGame game;
++    private RoomWire controller;
++    private int fixed;
++    private int rolledBy = -1;
++    private boolean closed;
++
++    RoomHost(String hostName, int port, Listener listener) throws IOException {
++        this.listener = listener;
++        seats.add(new Seat(hostName, null));
++        pairing.setAutoPairEnabled(false);
++        ServerSocket socket = new ServerSocket();
++        try {
++            socket.setReuseAddress(true);
++            socket.bind(new InetSocketAddress(port));
++        } catch (IOException e) {
++            socket.close();
++            throw e;
++        }
++        server = socket;
++    }
++
++    String pin() { return pin; }
++    int port() { return server.getLocalPort(); }
++    String controllerPin() { return pairing.getPairingPin(); }
++
++    void listen() {
++        synchronized (this) {
++            if (closed) return;
++            publish();
++        }
++        try {
++            while (!server.isClosed()) {
++                Socket socket = server.accept();
++                try {
++                    if (!accept(socket)) socket.close();
++                } catch (IOException peerError) {
++                    socket.close();
++                }
++            }
++        } catch (IOException ignored) {
++            // The activity receives a stop notification for unexpected failures.
++        } finally {
++            boolean unexpectedlyStopped;
++            synchronized (this) {
++                unexpectedlyStopped = !closed;
++                close();
++            }
++            if (unexpectedlyStopped) listener.stopped();
++        }
++    }
++
++    private synchronized boolean accept(Socket socket) throws IOException {
++        InetAddress address = socket.getInetAddress();
++        if (closed || peers.size() >= 12 || !(address.isSiteLocalAddress()
++                || address.isLoopbackAddress() || address.isLinkLocalAddress())) return false;
++        socket.setSoTimeout(5000);
++        RoomWire wire = new RoomWire(socket);
++        peers.add(wire);
++        new Thread(() -> serve(wire), "ludo-room-peer").start();
++        return true;
++    }
++
++    private void serve(RoomWire wire) {
++        try {
++            wire.read(request -> receive(wire, request));
++        } catch (IOException ignored) {
++            // A disconnected player can resume from their most recent snapshot.
++        } finally {
++            wire.close();
++            synchronized (this) {
++                peers.remove(wire);
++                if (closed) return;
++                boolean controllerLeft = controller == wire;
++                if (controllerLeft) dropController();
++                int seat = seatOf(wire);
++                if (seat > 0) {
++                    if (game == null) seats.remove(seat);
++                    else seats.get(seat).wire = null;
++                }
++                if (seat > 0 || controllerLeft) publish();
++            }
++        }
++    }
++
++    private synchronized void receive(RoomWire wire, JSONObject request) throws IOException {
++        if (closed || !peers.contains(wire)) return;
++        String command = request.optString(Commands.FIELD_COMMAND);
++        int seat = seatOf(wire);
++        if (seat > 0) {
++            play(seat, request);
++        } else if (wire == controller) {
++            control(request, command);
++        } else if (JOIN.equals(command)) {
++            join(wire, request);
++        } else if (Commands.PAIR_REQUEST.equals(command)) {
++            pairController(wire, request.optString(Commands.FIELD_PIN));
++        }
++    }
++
++    private int seatOf(RoomWire wire) {
++        for (int i = 1; i < seats.size(); i++) {
++            if (seats.get(i).wire == wire) return i;
++        }
++        return -1;
++    }
++
++    private void join(RoomWire wire, JSONObject request) throws IOException {
++        if (!pin.equals(request.optString("pin"))) {
++            wire.send(message("event", REJECTED, "message", "Wrong room PIN."));
++            return;
++        }
++        String resume = request.optString("resume");
++        for (int i = 1; i < seats.size(); i++) {
++            Seat seat = seats.get(i);
++            if (!seat.resume.equals(resume)) continue;
++            wire.paired();
++            if (seat.wire != null) seat.wire.close();
++            seat.wire = wire;
++            wire.send(message("event", JOINED, "resume", seat.resume));
++            publish();
++            return;
++        }
++        if (game != null || seats.size() == RoomGame.MAX_PLAYERS) {
++            wire.send(message("event", REJECTED, "message",
++                    game != null ? "The match has already started." : "The room is full."));
++            return;
++        }
++        String name = displayName(request.optString("name"), "Player " + (seats.size() + 1));
++        wire.paired();
++        Seat seat = new Seat(name, wire);
++        seats.add(seat);
++        wire.send(message("event", JOINED, "resume", seat.resume));
++        publish();
++    }
++
++    static String displayName(String input, String fallback) {
++        String trimmed = input.trim();
++        if (trimmed.isEmpty()) return fallback;
++        return trimmed.substring(0, Math.min(24, trimmed.length()));
++    }
++
++    synchronized void start() {
++        if (!closed && game == null && seats.size() >= RoomGame.MIN_PLAYERS) {
++            game = new RoomGame(seats.size());
++            publish();
++        }
++    }
++
++    synchronized void allowController(boolean allow) {
++        if (closed) return;
++        if (!allow) dropController();
++        pairing.setControllerModeEnabled(allow);
++        publish();
++    }
++
++    private void pairController(RoomWire wire, String pin) throws IOException {
++        if (controller != null) {
++            wire.send(message("event", Events.PAIR_REJECTED, "message",
++                    "Disconnect the active controller first."));
++            return;
++        }
++        String token = pairing.pair(pin);
++        if (token == null) {
++            wire.send(message("event", Events.PAIR_REJECTED, "message",
++                    "Enable the controller on the host and enter its controller PIN."));
++            return;
++        }
++        wire.paired();
++        controller = wire;
++        wire.send(message("event", Events.PAIR_ACCEPTED, "token", token));
++        publish();
++    }
++
++    private void dropController() {
++        if (controller != null) controller.close();
++        controller = null;
++        pairing.disconnectSession();
++        fixed = 0;
++    }
++
++    private void control(JSONObject request, String command) {
++        if (Commands.PING.equals(command)) {
++            sendControllerState();
++            return;
++        }
++        if (!pairing.isAuthorized(request.optString(Commands.FIELD_TOKEN))) return;
++        if (Commands.DISCONNECT.equals(command)) {
++            dropController();
++            publish();
++        } else if (Commands.ROLL_DICE.equals(command) && canRoll()) {
++            int value = request.optInt(Commands.FIELD_VALUE, 0);
++            roll(game.turn(), value >= 1 && value <= 6 ? value : random.nextInt(6) + 1);
++        } else if (Commands.SET_FIXED_DICE.equals(command) && canRoll()) {
++            int value = request.optInt(Commands.FIELD_VALUE, 0);
++            fixed = value >= 1 && value <= 6 ? value : 0;
++            publish();
++        } else if (Commands.SET_AUTO_MOVE.equals(command) || Commands.GET_STATE.equals(command)
++                || Commands.SET_BANNER_VISIBLE.equals(command)) {
++            sendControllerState();
++        }
++    }
++
++    synchronized void play(int seat, JSONObject request) {
++        if (closed || game == null || paused() || game.winner() >= 0 || seat != game.turn()
++                || request.optInt("action", -1) != game.action()) return;
++        String command = request.optString("command");
++        if (ROLL.equals(command) && canRoll()) {
++            roll(seat, fixed > 0 ? fixed : random.nextInt(6) + 1);
++        } else if (MOVE.equals(command) && game.move(seat, request.optInt("piece", -1))) {
++            publish();
++        }
++    }
++
++    private boolean canRoll() {
++        return game != null && game.winner() < 0 && !paused() && !game.choosing();
++    }
++
++    private void roll(int seat, int value) {
++        if (!game.roll(seat, value)) return;
++        fixed = 0;
++        rolledBy = seat;
++        if (controller != null) {
++            controller.send(message("event", Events.DICE_ROLLED, "dice", value,
++                    "turn", COLORS[seat]));
++        }
++        publish();
++    }
++
++    private boolean paused() {
++        if (game == null || game.winner() >= 0) return false;
++        for (int i = 1; i < seats.size(); i++) {
++            if (seats.get(i).wire == null) return true;
++        }
++        return false;
++    }
++
++    private void publish() {
++        listener.state(snapshot(0));
++        for (int i = 1; i < seats.size(); i++) {
++            RoomWire wire = seats.get(i).wire;
++            if (wire != null) wire.send(snapshot(i));
++        }
++        sendControllerState();
++    }
++
++    private JSONObject snapshot(int recipient) {
++        JSONArray players = new JSONArray();
++        JSONArray legal = new JSONArray();
++        boolean paused = paused();
++        for (int i = 0; i < seats.size(); i++) {
++            Seat seat = seats.get(i);
++            JSONArray tokens = new JSONArray();
++            for (int token = 0; token < RoomGame.TOKENS; token++) {
++                tokens.put(game == null ? -1 : game.position(i, token));
++                if (game != null && !paused && i == recipient && game.turn() == i
++                        && game.canMove(token)) legal.put(token);
++            }
++            players.put(message("name", seat.name, "online", i == 0 || seat.wire != null,
++                    "tokens", tokens));
++        }
++        return message("event", STATE, "players", players, "seat", recipient, "legal", legal,
++                "started", game != null, "paused", paused, "fixed", fixed,
++                "turn", game == null ? -1 : game.turn(), "dice", game == null ? 0 : game.dice(),
++                "rolledBy", rolledBy, "choosing", game != null && game.choosing(),
++                "winner", game == null ? -1 : game.winner(),
++                "action", game == null ? -1 : game.action(), "controller", controller != null);
++    }
++
++    private void sendControllerState() {
++        if (controller == null) return;
++        JSONObject state = message("turn", COLORS[game == null ? 0 : game.turn()],
++                "dice", game == null ? 0 : game.dice(), "paused", paused(),
++                "fixedDice", fixed > 0, "fixedValue", fixed, "autoMove", false,
++                "bannerVisible", true, "controllerMode", true);
++        controller.send(message("event", Events.STATE_UPDATE, "state", state));
++    }
++
++    @Override
++    public synchronized void close() {
++        if (closed) return;
++        closed = true;
++        try {
++            server.close();
++        } catch (IOException ignored) {
++        }
++        for (RoomWire wire : peers) wire.close();
++        peers.clear();
++    }
++
++    private static final class Seat {
++        final String name;
++        final String resume = UUID.randomUUID().toString();
++        RoomWire wire;
++
++        Seat(String name, RoomWire wire) {
++            this.name = name;
++            this.wire = wire;
++        }
++    }
++}
+--- /dev/null
++++ b/app/src/main/java/app/ludo/diwas/lan/RoomWire.java
+@@ -0,0 +1,96 @@
++package app.ludo.diwas.lan;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.BufferedReader;
++import java.io.BufferedWriter;
++import java.io.EOFException;
++import java.io.IOException;
++import java.io.InputStreamReader;
++import java.io.OutputStreamWriter;
++import java.net.Socket;
++import java.nio.charset.StandardCharsets;
++import java.util.concurrent.ArrayBlockingQueue;
++
++final class RoomWire implements AutoCloseable {
++    private static final int MAX_LINE = 8192;
++    private final Socket socket;
++    private final ArrayBlockingQueue<String> outgoing = new ArrayBlockingQueue<>(32);
++    private final Thread writer;
++
++    RoomWire(Socket socket) throws IOException {
++        this.socket = socket;
++        socket.setTcpNoDelay(true);
++        writer = new Thread(this::write, "ludo-room-writer");
++        writer.start();
++    }
++
++    interface Listener {
++        void receive(JSONObject message) throws IOException;
++    }
++
++    void read(Listener listener) throws IOException {
++        BufferedReader reader = new BufferedReader(
++                new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
++        StringBuilder line = new StringBuilder();
++        int character;
++        while ((character = reader.read()) != -1) {
++            if (character == '\n') {
++                try {
++                    listener.receive(new JSONObject(line.toString()));
++                } catch (JSONException e) {
++                    throw new IOException("Invalid room message", e);
++                }
++                line.setLength(0);
++            } else {
++                if (line.length() >= MAX_LINE) throw new IOException("Room message too large");
++                line.append((char) character);
++            }
++        }
++        throw new EOFException("Connection closed");
++    }
++
++    void send(JSONObject message) {
++        if (!socket.isClosed() && !outgoing.offer(message.toString())) close();
++    }
++
++    private void write() {
++        try {
++            BufferedWriter stream = new BufferedWriter(
++                    new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
++            while (!socket.isClosed()) {
++                stream.write(outgoing.take());
++                stream.newLine();
++                stream.flush();
++            }
++        } catch (IOException | InterruptedException ignored) {
++            close();
++        }
++    }
++
++    void paired() throws IOException {
++        socket.setSoTimeout(0);
++    }
++
++    @Override
++    public void close() {
++        try {
++            socket.close();
++        } catch (IOException ignored) {
++        }
++        writer.interrupt();
++    }
++
++    static JSONObject message(Object... fields) {
++        JSONObject message = new JSONObject();
++        try {
++            for (int field = 0; field < fields.length; field += 2) {
++                message.put((String) fields[field], fields[field + 1]);
++            }
++        } catch (JSONException e) {
++            throw new IllegalArgumentException(e);
++        }
++        return message;
++    }
++}

@@ -1,0 +1,57 @@
+name: Wi-Fi Multiplayer Test APKs
+
+on:
+  push:
+    branches: [wifi-multiplayer-test]
+    paths:
+      - ".github/workflows/wifi-test-apks.yml"
+      - ".github/workflows/wifi-multiplayer.patch"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the test branch
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/app/src/main/res/raw/music.mp3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Apply the Wi-Fi multiplayer changes
+        run: git apply --check .github/workflows/wifi-multiplayer.patch && git apply .github/workflows/wifi-multiplayer.patch
+      - name: Prepare the test variant
+        run: |
+          python3 - <<'PY'
+          import wave
+          with wave.open("app/src/main/res/raw/music.wav", "wb") as audio:
+              audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+              audio.writeframes(bytes(16000))
+          PY
+          sed -i '/^    buildTypes {/a\        debug { applicationIdSuffix ".wifitest" }' app/build.gradle controller-app/build.gradle
+      - name: Install Android SDK 33
+        run: sdkmanager "platforms;android-33" "build-tools;30.0.2"
+      - name: Set up JDK 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+          cache: gradle
+      - name: Build both APKs
+        run: bash gradlew assembleDebug --no-daemon
+      - name: Upload game APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Ludo-game-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Upload controller APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Ludo-controller-debug
+          path: controller-app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
