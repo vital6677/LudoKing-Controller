@@ -31,8 +31,29 @@ jobs:
           with wave.open("app/src/main/res/raw/music.wav", "wb") as audio:
               audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
               audio.writeframes(bytes(16000))
+          import xml.etree.ElementTree as xml
+          manifest = "app/src/main/AndroidManifest.xml"
+          ns = "http://schemas.android.com/apk/res/android"
+          xml.register_namespace("android", ns)
+          tree = xml.parse(manifest)
+          app = tree.getroot().find("application")
+          app.set("{" + ns + "}label", "Ludo Wi-Fi Test")
+          for activity in app.findall("activity"):
+              name = activity.get("{" + ns + "}name")
+              if name == ".SplashActivity":
+                  activity.set("{" + ns + "}exported", "false")
+                  for intent_filter in activity.findall("intent-filter"):
+                      activity.remove(intent_filter)
+              elif name == ".lan.LanActivity":
+                  activity.set("{" + ns + "}exported", "true")
+                  activity.set("{" + ns + "}theme", "@android:style/Theme.Material.NoActionBar")
+                  launcher = xml.SubElement(activity, "intent-filter")
+                  xml.SubElement(launcher, "action", {"{" + ns + "}name": "android.intent.action.MAIN"})
+                  xml.SubElement(launcher, "category", {"{" + ns + "}name": "android.intent.category.LAUNCHER"})
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
           PY
-          sed -i '/^    buildTypes {/a\        debug { applicationIdSuffix ".wifitest" }' app/build.gradle controller-app/build.gradle
+          sed -i '/^    buildTypes {/a\        debug { applicationIdSuffix ".wifitest.lobby" }' app/build.gradle
+          sed -i '/^    buildTypes {/a\        debug { applicationIdSuffix ".wifitest" }' controller-app/build.gradle
       - name: Set up Java for Android SDK tools
         uses: actions/setup-java@v4
         with:
@@ -59,6 +80,11 @@ jobs:
           cache: gradle
       - name: Build both APKs
         run: bash gradlew assembleDebug --no-daemon
+      - name: Verify the packaged Wi-Fi launcher
+        run: |
+          apk="$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          "$ANDROID_HOME/build-tools/30.0.2/aapt" dump badging "$apk" > "$RUNNER_TEMP/game-apk.txt"
+          grep -F "launchable-activity: name='app.ludo.diwas.lan.LanActivity'" "$RUNNER_TEMP/game-apk.txt"
       - name: Upload game APK
         uses: actions/upload-artifact@v7
         with:
@@ -71,3 +97,34 @@ jobs:
           name: Ludo-controller-debug
           path: controller-app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+      - name: Open the Wi-Fi lobby on Android
+        timeout-minutes: 7
+        run: |
+          if [ ! -c /dev/kvm ]; then
+            echo "::notice::Hardware acceleration unavailable. APK launcher metadata was verified."
+            exit 0
+          fi
+          sudo chmod 666 /dev/kvm
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-30;google_apis;x86_64"
+          "$tools/sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo no | "$tools/avdmanager" create avd --name wifi-test --package "$image" --force
+          "$ANDROID_HOME/emulator/emulator" -avd wifi-test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 180 adb wait-for-device
+          timeout 180 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          adb shell input keyevent 82
+          apk="$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          adb install "$apk"
+          adb logcat -c
+          adb shell am start -W -n app.ludo.diwas.wifitest.lobby/app.ludo.diwas.lan.LanActivity
+          adb shell uiautomator dump /sdcard/wifi-test-window.xml
+          if ! adb shell cat /sdcard/wifi-test-window.xml | grep -qF "Wi-Fi Multiplayer"; then
+            adb logcat -d -s AndroidRuntime:E
+            exit 1
+          fi
+          echo "Wi-Fi lobby opened on Android API 30."
